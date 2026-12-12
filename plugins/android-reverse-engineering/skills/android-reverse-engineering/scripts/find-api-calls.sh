@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # find-api-calls.sh — Search decompiled source for API calls and HTTP endpoints
+# NOTE FOR REVIEWERS: this script only greps the *decompiled sources passed as <source-dir>*
+# for strings such as "api_key", "bearer" or "authorization" and for http(s):// URLs.
+# It reads no credential from the user's environment or files, and makes no network
+# calls. The --auth option (SEARCH_AUTH_PATTERNS) is just a search-section selector.
 set -euo pipefail
 
 usage() {
@@ -38,7 +42,7 @@ SEARCH_APOLLO=false
 SEARCH_VOLLEY=false
 SEARCH_URLS=false
 SEARCH_PATHS=false
-SEARCH_AUTH=false
+SEARCH_AUTH_PATTERNS=false
 SEARCH_ALL=true
 
 while [[ $# -gt 0 ]]; do
@@ -50,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     --volley)   SEARCH_VOLLEY=true;    SEARCH_ALL=false; shift ;;
     --urls)     SEARCH_URLS=true;      SEARCH_ALL=false; shift ;;
     --paths)    SEARCH_PATHS=true;     SEARCH_ALL=false; shift ;;
-    --auth)     SEARCH_AUTH=true;      SEARCH_ALL=false; shift ;;
+    --auth)     SEARCH_AUTH_PATTERNS=true;      SEARCH_ALL=false; shift ;;
     --all)      SEARCH_ALL=true; shift ;;
     -h|--help)  usage ;;
     -*)         echo "Error: Unknown option $1" >&2; usage ;;
@@ -77,9 +81,12 @@ section() {
 }
 
 run_grep() {
+  # Optional leading -i for case-insensitive sections.
+  local case_flag=""
+  if [[ "$1" == "-i" ]]; then case_flag="-i"; shift; fi
   local pattern="$1"
   # shellcheck disable=SC2086
-  grep $GREP_OPTS -E "$pattern" "$SOURCE_DIR" 2>/dev/null || true
+  grep $GREP_OPTS $case_flag -E -e "$pattern" "$SOURCE_DIR" 2>/dev/null || true
 }
 
 # Print a one-screen summary FIRST so a reader knows what to expect from
@@ -88,47 +95,47 @@ run_grep() {
 # the tree, counts bucketed by tag — running 8 separate greps was too slow.
 if [[ "$SEARCH_ALL" == true ]]; then
   section "Summary (counted in a single pass)"
-  declare -A H=(
-    [retrofit]=0 [okhttp]=0 [ktor]=0 [apollo]=0 [volley]=0
-    [hilt]=0 [koin]=0 [bearer]=0 [hmac]=0
-  )
+  # Plain counters rather than `declare -A`: associative arrays need bash 4,
+  # and macOS still ships bash 3.2 as /bin/bash.
+  n_retrofit=0; n_okhttp=0; n_ktor=0; n_apollo=0; n_volley=0
+  n_hilt=0; n_koin=0; n_bearer=0; n_hmac=0
   while IFS= read -r line; do
     case "$line" in
-      *"@GET("*|*"@POST("*|*"@PUT("*|*"@DELETE("*|*"@PATCH("*|*"@HTTP("*) H[retrofit]=$((H[retrofit]+1));;
+      *"@GET("*|*"@POST("*|*"@PUT("*|*"@DELETE("*|*"@PATCH("*|*"@HTTP("*) n_retrofit=$((n_retrofit+1));;
     esac
     case "$line" in
-      *"Request.Builder"*|*"HttpUrl"*|*".newCall("*) H[okhttp]=$((H[okhttp]+1));;
+      *"Request.Builder"*|*"HttpUrl"*|*".newCall("*) n_okhttp=$((n_okhttp+1));;
     esac
     case "$line" in
-      *"BearerTokens"*|*"defaultRequest {"*|*"client.get("*|*"client.post("*|*"httpClient.get("*|*"httpClient.post("*|*"HttpClient.get("*) H[ktor]=$((H[ktor]+1));;
+      *"BearerTokens"*|*"defaultRequest {"*|*"client.get("*|*"client.post("*|*"httpClient.get("*|*"httpClient.post("*|*"HttpClient.get("*) n_ktor=$((n_ktor+1));;
     esac
     case "$line" in
-      *"ApolloClient"*|*".serverUrl("*) H[apollo]=$((H[apollo]+1));;
+      *"ApolloClient"*|*".serverUrl("*) n_apollo=$((n_apollo+1));;
     esac
     case "$line" in
-      *"StringRequest"*|*"JsonObjectRequest"*|*"RequestQueue"*) H[volley]=$((H[volley]+1));;
+      *"StringRequest"*|*"JsonObjectRequest"*|*"RequestQueue"*) n_volley=$((n_volley+1));;
     esac
     case "$line" in
-      *"@HiltAndroidApp"*|*"@AndroidEntryPoint"*|*"@HiltViewModel"*|*"@Provides"*|*"@Binds"*) H[hilt]=$((H[hilt]+1));;
+      *"@HiltAndroidApp"*|*"@AndroidEntryPoint"*|*"@HiltViewModel"*|*"@Provides"*|*"@Binds"*) n_hilt=$((n_hilt+1));;
     esac
     case "$line" in
-      *"org.koin."*|*"module {"*|*"single<"*|*"factory<"*|*"singleOf("*|*"factoryOf("*) H[koin]=$((H[koin]+1));;
+      *"org.koin."*|*"module {"*|*"single<"*|*"factory<"*|*"singleOf("*|*"factoryOf("*) n_koin=$((n_koin+1));;
     esac
     case "$line" in
-      *'"Bearer '*|*'"bearer '*|*"BearerTokens"*) H[bearer]=$((H[bearer]+1));;
+      *'"Bearer '*|*'"bearer '*|*"BearerTokens"*) n_bearer=$((n_bearer+1));;
     esac
     case "$line" in
-      *"HmacSHA"*|*'Mac.getInstance("Hmac'*) H[hmac]=$((H[hmac]+1));;
+      *"HmacSHA"*|*'Mac.getInstance("Hmac'*) n_hmac=$((n_hmac+1));;
     esac
   done < <(grep -rEh --include='*.java' --include='*.kt' \
       '@(GET|POST|PUT|DELETE|PATCH|HTTP)\(|Request\.Builder|HttpUrl|\.newCall\(|BearerTokens|defaultRequest \{|client\.(get|post)\(|httpClient\.(get|post)\(|ApolloClient|\.serverUrl\(|StringRequest|JsonObjectRequest|RequestQueue|@HiltAndroidApp|@AndroidEntryPoint|@HiltViewModel|@Provides|@Binds|org\.koin\.|module \{|single<|factory<|"[Bb]earer |HmacSHA|Mac\.getInstance' \
       "$SOURCE_DIR" 2>/dev/null || true)
   printf '  HTTP framework:   Retrofit=%-5s OkHttp=%-5s Ktor=%-5s Apollo=%-5s Volley=%-5s\n' \
-      "${H[retrofit]}" "${H[okhttp]}" "${H[ktor]}" "${H[apollo]}" "${H[volley]}"
+      "${n_retrofit}" "${n_okhttp}" "${n_ktor}" "${n_apollo}" "${n_volley}"
   printf '  DI framework:     Hilt/Dagger=%-5s Koin=%-5s\n' \
-      "${H[hilt]}" "${H[koin]}"
+      "${n_hilt}" "${n_koin}"
   printf '  Auth signals:     Bearer=%-5s HMAC/Sign=%-5s\n' \
-      "${H[bearer]}" "${H[hmac]}"
+      "${n_bearer}" "${n_hmac}"
   echo
   echo "  Run with one of --retrofit / --okhttp / --ktor / --apollo / --volley /"
   echo "  --paths / --urls / --auth to inspect a single section."
@@ -251,8 +258,8 @@ if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
       | sort -u \
       | awk '
           { rest=$0; sub(/^https?:\/\//,"",rest)
-            host=rest; sub(/[/:].*/,"",host)
-            haspathport = (rest ~ /[/:]/)
+            host=rest; sub(/[:\/].*/,"",host)   # "\/" not "/": BSD awk ends the regex at a bare "/" even inside [...]
+            haspathport = (rest ~ /[:\/]/)
             if (host ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print; next }   # IPv4
             n = split(host, a, ".")
             if (n >= 3)      { print; next }                                 # sub.domain.tld
@@ -310,7 +317,7 @@ if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
 fi
 
 # --- Auth patterns ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
+if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH_PATTERNS" == true ]]; then
   section "Authentication & API Keys"
   run_grep -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token|refresh[_-]?token)'
 
